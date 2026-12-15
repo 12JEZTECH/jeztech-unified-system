@@ -1,6 +1,7 @@
 import os, secrets, hashlib
 import finance
 import kitchen
+import tenants
 from pathlib import Path
 from contextlib import asynccontextmanager
 import psycopg
@@ -24,6 +25,7 @@ async def lifespan(app):
         CREATE TABLE IF NOT EXISTS department_portal.audit(account_id bigint, action text, department text, created_at timestamptz DEFAULT now());""")
         c.execute(finance.DDL)
         c.execute(kitchen.DDL)
+        c.execute(tenants.DDL)
     yield
 app=FastAPI(lifespan=lifespan)
 @app.get("/")
@@ -54,6 +56,8 @@ def login(body:Login,response:Response):
         if not valid or not c.execute("SELECT 1 FROM department_portal.roles WHERE account_id=%s AND department=%s AND role=%s",(a["id"],body.department,body.role)).fetchone():
             c.commit()
             raise HTTPException(401,"Invalid credentials or assigned role")
+        t=c.execute("SELECT status,expires_at>now() AS current FROM department_portal.institutions WHERE code=%s",(inst,)).fetchone()
+        if t and (t['status']!='active' or not t['current']): raise HTTPException(403,'Institution approval or subscription required')
         token=secrets.token_urlsafe(32)
         c.execute("INSERT INTO department_portal.sessions VALUES(%s,%s,%s,%s,now()+interval '8 hours')",(hashlib.sha256(token.encode()).hexdigest(),a["id"],body.department,body.role))
         c.execute("INSERT INTO department_portal.audit(account_id,action,department) VALUES(%s,'login',%s)",(a["id"],body.department))
@@ -63,6 +67,9 @@ def session(req):
     token=req.cookies.get("portal_session","")
     with db() as c:
         a=c.execute("""SELECT a.id,a.institution,s.department,s.role FROM department_portal.sessions s JOIN department_portal.accounts a ON a.id=s.account_id JOIN department_portal.roles r ON r.account_id=a.id AND r.department=s.department AND r.role=s.role WHERE s.token_hash=%s AND s.expires>now() AND a.active""",(hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
+        if a:
+            t=c.execute("SELECT status,expires_at>now() AS current FROM department_portal.institutions WHERE code=%s",(a['institution'],)).fetchone()
+            if t and (t['status']!='active' or not t['current']): raise HTTPException(403,'Institution subscription inactive')
     if not a: raise HTTPException(401,"Sign in required")
     return a
 @app.get("/api/me")
@@ -109,3 +116,12 @@ def meal_management(req:Request):
     a=session(req)
     if a['department'] not in {'Kitchen','Finance','Administration','Stores'}: raise HTTPException(403,'Department access required')
     return FileResponse(Path(__file__).with_name('meal-management.html'))
+
+tenants.install(app,db,session,ph)
+@app.get('/register')
+def registration_page(): return FileResponse(Path(__file__).with_name('registration.html'))
+@app.get('/institution-management')
+def institution_page(req:Request):
+    a=session(req)
+    if a['department']!='Administration' or a['role'] not in {'School Administrator','Super Administrator'}:raise HTTPException(403,'Administrator required')
+    return FileResponse(Path(__file__).with_name('institution-management.html'))
