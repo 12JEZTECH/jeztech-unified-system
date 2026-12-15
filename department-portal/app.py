@@ -1,5 +1,6 @@
 import os, secrets, hashlib
 import finance
+import kitchen
 from pathlib import Path
 from contextlib import asynccontextmanager
 import psycopg
@@ -22,6 +23,7 @@ async def lifespan(app):
         CREATE TABLE IF NOT EXISTS department_portal.attempts(institution text, identity text, attempted_at timestamptz DEFAULT now());
         CREATE TABLE IF NOT EXISTS department_portal.audit(account_id bigint, action text, department text, created_at timestamptz DEFAULT now());""")
         c.execute(finance.DDL)
+        c.execute(kitchen.DDL)
     yield
 app=FastAPI(lifespan=lifespan)
 @app.get("/")
@@ -100,3 +102,10 @@ def finance_page(req:Request):
     a=session(req)
     if a["department"]!="Finance": raise HTTPException(403,"Finance access required")
     return FileResponse(Path(__file__).with_name("finance.html"))
+
+kitchen.install(app,db,session)
+@app.get('/meal-management')
+def meal_management(req:Request):
+    a=session(req)
+    if a['department'] not in {'Kitchen','Finance','Administration','Stores'}: raise HTTPException(403,'Department access required')
+    return FileResponse(Path(__file__).with_name('meal-management.html'))
