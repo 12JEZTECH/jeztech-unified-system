@@ -26,6 +26,15 @@ async def lifespan(app):
         c.execute(finance.DDL)
         c.execute(kitchen.DDL)
         c.execute(tenants.DDL)
+        bootstrap=os.environ.get('PORTAL_BOOTSTRAP_PASSWORD')
+        if bootstrap:
+            c.execute("SELECT pg_advisory_xact_lock(hashtext('portal-superadmin-bootstrap'))")
+            a=c.execute("INSERT INTO department_portal.accounts(institution,identity,password_hash,active) VALUES('jeztech','jeztechenterprises@gmail.com',%s,true) ON CONFLICT(institution,identity) DO NOTHING RETURNING id",(ph.hash(bootstrap),)).fetchone()
+            if a:
+                c.execute("INSERT INTO department_portal.roles VALUES(%s,'Administration','Super Administrator')",(a['id'],))
+                print('Super administrator provisioned',flush=True)
+            else:
+                print('Bootstrap skipped: account already exists',flush=True)
     yield
 app=FastAPI(lifespan=lifespan)
 @app.get("/")
