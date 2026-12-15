@@ -1,4 +1,5 @@
 import os, secrets, hashlib
+import finance
 from pathlib import Path
 from contextlib import asynccontextmanager
 import psycopg
@@ -20,6 +21,7 @@ async def lifespan(app):
         CREATE TABLE IF NOT EXISTS department_portal.records(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,institution text NOT NULL, department text NOT NULL, title text NOT NULL, amount numeric(14,2), created_by bigint REFERENCES department_portal.accounts(id), created_at timestamptz DEFAULT now());
         CREATE TABLE IF NOT EXISTS department_portal.attempts(institution text, identity text, attempted_at timestamptz DEFAULT now());
         CREATE TABLE IF NOT EXISTS department_portal.audit(account_id bigint, action text, department text, created_at timestamptz DEFAULT now());""")
+        c.execute(finance.DDL)
     yield
 app=FastAPI(lifespan=lifespan)
 @app.get("/")
@@ -90,3 +92,5 @@ def create_record(body:Record,req:Request):
         r=c.execute("INSERT INTO department_portal.records(institution,department,title,amount,created_by) VALUES(%s,%s,%s,%s,%s) RETURNING id",(a["institution"],a["department"],body.title,body.amount,a["id"])).fetchone()
         c.execute("INSERT INTO department_portal.audit(account_id,action,department) VALUES(%s,'record_created',%s)",(a["id"],a["department"]))
     return r
+
+finance.install(app,db,session)
