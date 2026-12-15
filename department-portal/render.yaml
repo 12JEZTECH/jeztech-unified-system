@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: jeztech-department-api
+    runtime: python
+    plan: free
+    region: frankfurt
+    rootDir: department-portal
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: jeztech-unified-analytics-db
+          property: connectionString
