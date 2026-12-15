@@ -1,0 +1,74 @@
+import os, secrets, hashlib
+from pathlib import Path
+from contextlib import asynccontextmanager
+import psycopg
+from psycopg.rows import dict_row
+from argon2 import PasswordHasher
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+ph=PasswordHasher()
+def db():
+    return psycopg.connect(os.environ["DATABASE_URL"],row_factory=dict_row)
+@asynccontextmanager
+async def lifespan(app):
+    with db() as c:
+        c.execute("CREATE SCHEMA IF NOT EXISTS department_portal")
+        c.execute("""CREATE TABLE IF NOT EXISTS department_portal.accounts(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, institution text NOT NULL, identity text NOT NULL, password_hash text NOT NULL, active boolean DEFAULT true, UNIQUE(institution,identity));
+        CREATE TABLE IF NOT EXISTS department_portal.roles(account_id bigint REFERENCES department_portal.accounts(id), department text NOT NULL, role text NOT NULL, PRIMARY KEY(account_id,department,role));
+        CREATE TABLE IF NOT EXISTS department_portal.sessions(token_hash text PRIMARY KEY, account_id bigint REFERENCES department_portal.accounts(id), department text NOT NULL, role text NOT NULL, expires timestamptz NOT NULL);
+        CREATE TABLE IF NOT EXISTS department_portal.records(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,institution text NOT NULL, department text NOT NULL, title text NOT NULL, amount numeric(14,2), created_by bigint REFERENCES department_portal.accounts(id), created_at timestamptz DEFAULT now());
+        CREATE TABLE IF NOT EXISTS department_portal.attempts(institution text, identity text, attempted_at timestamptz DEFAULT now());
+        CREATE TABLE IF NOT EXISTS department_portal.audit(account_id bigint, action text, department text, created_at timestamptz DEFAULT now());""")
+    yield
+app=FastAPI(lifespan=lifespan)
+@app.get("/")
+def home(): return FileResponse(Path(__file__).with_name("index.html"))
+@app.get("/health")
+def health():
+    with db() as c: c.execute("SELECT 1")
+    return {"ok":True}
+class Login(BaseModel):
+    institution:str=Field(min_length=1,max_length=100)
+    identity:str=Field(min_length=1,max_length=254)
+    password:str=Field(min_length=1,max_length=256)
+    department:str=Field(max_length=80)
+    role:str=Field(max_length=80)
+@app.post("/api/login")
+def login(body:Login,response:Response):
+    inst=body.institution.strip().lower(); ident=body.identity.strip().lower()
+    with db() as c:
+        c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",(inst+":"+ident,))
+        n=c.execute("SELECT count(*) AS n FROM department_portal.attempts WHERE institution=%s AND identity=%s AND attempted_at>now()-interval '15 minutes'",(inst,ident)).fetchone()["n"]
+        if n>=8: raise HTTPException(429,"Try again later")
+        c.execute("INSERT INTO department_portal.attempts(institution,identity) VALUES(%s,%s)",(inst,ident))
+        a=c.execute("SELECT * FROM department_portal.accounts WHERE institution=%s AND identity=%s AND active",(inst,ident)).fetchone()
+        valid=False
+        if a:
+            try: valid=ph.verify(a["password_hash"],body.password)
+            except Exception: pass
+        if not valid or not c.execute("SELECT 1 FROM department_portal.roles WHERE account_id=%s AND department=%s AND role=%s",(a["id"],body.department,body.role)).fetchone():
+            c.commit()
+            raise HTTPException(401,"Invalid credentials or assigned role")
+        token=secrets.token_urlsafe(32)
+        c.execute("INSERT INTO department_portal.sessions VALUES(%s,%s,%s,%s,now()+interval '8 hours')",(hashlib.sha256(token.encode()).hexdigest(),a["id"],body.department,body.role))
+        c.execute("INSERT INTO department_portal.audit(account_id,action,department) VALUES(%s,'login',%s)",(a["id"],body.department))
+    response.set_cookie("portal_session",token,httponly=True,secure=True,samesite="strict",max_age=28800)
+    return {"department":body.department,"role":body.role}
+def session(req):
+    token=req.cookies.get("portal_session","")
+    with db() as c:
+        a=c.execute("""SELECT a.id,a.institution,s.department,s.role FROM department_portal.sessions s JOIN department_portal.accounts a ON a.id=s.account_id JOIN department_portal.roles r ON r.account_id=a.id AND r.department=s.department AND r.role=s.role WHERE s.token_hash=%s AND s.expires>now() AND a.active""",(hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
+    if not a: raise HTTPException(401,"Sign in required")
+    return a
+@app.get("/api/me")
+def me(req:Request): return session(req)
+@app.post("/api/logout")
+def logout(req:Request,response:Response):
+    with db() as c: c.execute("DELETE FROM department_portal.sessions WHERE token_hash=%s",(hashlib.sha256(req.cookies.get("portal_session","").encode()).hexdigest(),))
+    response.delete_cookie("portal_session",secure=True,httponly=True,samesite="strict")
+    return {"ok":True}
+@app.get("/api/records")
+def records(req:Request):
+    a=session(req)
+    with db() as c: return c.execute("SELECT id,title,amount,created_at FROM department_portal.records WHERE institution=%s AND department=%s ORDER BY id DESC LIMIT 100",(a["institution"],a["department"])).fetchall()
