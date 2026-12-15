@@ -72,3 +72,21 @@ def logout(req:Request,response:Response):
 def records(req:Request):
     a=session(req)
     with db() as c: return c.execute("SELECT id,title,amount,created_at FROM department_portal.records WHERE institution=%s AND department=%s ORDER BY id DESC LIMIT 100",(a["institution"],a["department"])).fetchall()
+
+@app.get("/workspace")
+def workspace(req:Request):
+    session(req)
+    return FileResponse(Path(__file__).with_name("workspace.html"))
+from decimal import Decimal
+class Record(BaseModel):
+    title:str=Field(min_length=1,max_length=300)
+    amount:Decimal=Field(ge=0,max_digits=14,decimal_places=2)
+@app.post("/api/records")
+def create_record(body:Record,req:Request):
+    a=session(req)
+    allowed={"Finance":{"Bursar","Accountant","Cashier","Finance Officer"},"Procurement":{"Procurement Officer"},"Stores":{"Storekeeper","Inventory Officer","Stores Manager"},"Kitchen":{"Catering Manager","Head Cook","Food Consumption Officer"}}
+    if a["role"] not in allowed.get(a["department"],set()): raise HTTPException(403,"Write permission required")
+    with db() as c:
+        r=c.execute("INSERT INTO department_portal.records(institution,department,title,amount,created_by) VALUES(%s,%s,%s,%s,%s) RETURNING id",(a["institution"],a["department"],body.title,body.amount,a["id"])).fetchone()
+        c.execute("INSERT INTO department_portal.audit(account_id,action,department) VALUES(%s,'record_created',%s)",(a["id"],a["department"]))
+    return r
