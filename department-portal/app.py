@@ -94,3 +94,9 @@ def create_record(body:Record,req:Request):
     return r
 
 finance.install(app,db,session)
+
+@app.get("/finance")
+def finance_page(req:Request):
+    a=session(req)
+    if a["department"]!="Finance": raise HTTPException(403,"Finance access required")
+    return FileResponse(Path(__file__).with_name("finance.html"))
