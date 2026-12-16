@@ -112,3 +112,74 @@ class Purchase(BaseModel):
     quantity:int=Field(gt=0,le=10000)
 DDL+="""CREATE TABLE IF NOT EXISTS department_portal.library_charges(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,institution text NOT NULL,admission text NOT NULL,accession text NOT NULL,loan_key bigint NOT NULL,reason text NOT NULL,amount numeric(14,2) NOT NULL,settled_at timestamptz,payment_reference text,UNIQUE(institution,loan_key));
 CREATE TABLE IF NOT EXISTS department_portal.library_requests(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,institution text NOT NULL,title text NOT NULL,quantity integer NOT NULL,created_by bigint NOT NULL,created_at timestamptz DEFAULT now());"""
+
+class Resource(BaseModel):
+    title:str=Field(min_length=1,max_length=300)
+    url:str=Field(pattern=r'^https://[^\s]+$',max_length=2000)
+    subject:str=Field(max_length=100)
+class Reservation(BaseModel):
+    accession:str
+    admission:str
+class Stocktake(BaseModel):
+    accession:str
+    condition:Literal['good','damaged','missing']
+class Allocation(BaseModel):
+    accession:str
+    class_name:str=Field(min_length=1,max_length=80)
+    subject:str=Field(min_length=1,max_length=100)
+    curriculum:Literal['CBC','CBE','8-4-4']
+DDL+="""CREATE TABLE IF NOT EXISTS department_portal.library_resources(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,institution text NOT NULL,title text NOT NULL,url text NOT NULL,subject text NOT NULL);
+CREATE TABLE IF NOT EXISTS department_portal.library_reservations(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,institution text NOT NULL,accession text NOT NULL,admission text NOT NULL,created_at timestamptz DEFAULT now(),closed_at timestamptz,FOREIGN KEY(institution,accession) REFERENCES department_portal.library_books(institution,accession),FOREIGN KEY(institution,admission) REFERENCES department_portal.meal_learners(institution,admission));
+CREATE UNIQUE INDEX IF NOT EXISTS library_reservation_open ON department_portal.library_reservations(institution,accession,admission) WHERE closed_at IS NULL;
+CREATE TABLE IF NOT EXISTS department_portal.library_stocktake(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,institution text NOT NULL,accession text NOT NULL,condition text NOT NULL,checked_by bigint NOT NULL,checked_at timestamptz DEFAULT now(),FOREIGN KEY(institution,accession) REFERENCES department_portal.library_books(institution,accession));
+CREATE TABLE IF NOT EXISTS department_portal.library_allocations(institution text,accession text,class_name text NOT NULL,subject text NOT NULL,curriculum text NOT NULL,PRIMARY KEY(institution,accession),FOREIGN KEY(institution,accession) REFERENCES department_portal.library_books(institution,accession));"""
+def install_extended(app,db,session):
+    def access(req):
+        a=session(req)
+        if a['department']!='Library' or a['role'] not in {'Librarian','Library Manager','Library Assistant'}:raise HTTPException(403,'Library permission required')
+        return a
+    def write(c,a,action):
+        c.execute("INSERT INTO department_portal.audit(account_id,action,department) VALUES(%s,%s,'Library')",(a['id'],action))
+    @app.post('/api/library/resources')
+    def resource(b:Resource,req:Request):
+        a=access(req)
+        with db() as c:
+            r=c.execute("INSERT INTO department_portal.library_resources(institution,title,url,subject) VALUES(%s,%s,%s,%s) RETURNING id",(a['institution'],b.title,b.url,b.subject)).fetchone();write(c,a,'library_resource_added')
+        return r
+    @app.post('/api/library/reservations')
+    def reserve(b:Reservation,req:Request):
+        a=access(req)
+        with db() as c:
+            r=c.execute("INSERT INTO department_portal.library_reservations(institution,accession,admission) SELECT %s,%s,%s WHERE EXISTS(SELECT 1 FROM department_portal.library_books WHERE institution=%s AND accession=%s) AND EXISTS(SELECT 1 FROM department_portal.meal_learners WHERE institution=%s AND admission=%s AND active) ON CONFLICT DO NOTHING RETURNING id",(a['institution'],b.accession,b.admission,a['institution'],b.accession,a['institution'],b.admission)).fetchone()
+            if not r:raise HTTPException(409,'Invalid or duplicate reservation')
+            write(c,a,'library_reserved')
+        return r
+    @app.post('/api/library/reservations/{id}/close')
+    def close(id:int,req:Request):
+        a=access(req)
+        with db() as c:
+            r=c.execute("UPDATE department_portal.library_reservations SET closed_at=now() WHERE institution=%s AND id=%s AND closed_at IS NULL RETURNING id",(a['institution'],id)).fetchone()
+            if not r:raise HTTPException(404,'Open reservation not found')
+            write(c,a,'library_reservation_closed')
+        return r
+    @app.post('/api/library/stocktake')
+    def stock(b:Stocktake,req:Request):
+        a=access(req)
+        with db() as c:
+            r=c.execute("INSERT INTO department_portal.library_stocktake(institution,accession,condition,checked_by) SELECT institution,accession,%s,%s FROM department_portal.library_books WHERE institution=%s AND accession=%s RETURNING id",(b.condition,a['id'],a['institution'],b.accession)).fetchone()
+            if not r:raise HTTPException(404,'Book not found')
+            write(c,a,'library_stock_checked')
+        return r
+    @app.post('/api/library/allocations')
+    def allocate(b:Allocation,req:Request):
+        a=access(req)
+        with db() as c:
+            r=c.execute("INSERT INTO department_portal.library_allocations SELECT institution,accession,%s,%s,%s FROM department_portal.library_books WHERE institution=%s AND accession=%s ON CONFLICT(institution,accession) DO UPDATE SET class_name=excluded.class_name,subject=excluded.subject,curriculum=excluded.curriculum RETURNING accession",(b.class_name,b.subject,b.curriculum,a['institution'],b.accession)).fetchone()
+            if not r:raise HTTPException(404,'Book not found')
+            write(c,a,'library_textbook_allocated')
+        return r
+    @app.get('/api/library/extended/{kind}')
+    def listing(kind:Literal['resources','reservations','stocktake','allocations'],req:Request):
+        a=access(req)
+        from psycopg import sql
+        with db() as c:return c.execute(sql.SQL("SELECT * FROM department_portal.{} WHERE institution=%s LIMIT 1000").format(sql.Identifier('library_'+kind)),(a['institution'],)).fetchall()
