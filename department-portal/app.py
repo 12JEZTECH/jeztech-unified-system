@@ -141,3 +141,9 @@ def institution_page(req:Request):
 library.install(app,db,session)
 
 library.install_extended(app,db,session)
+
+@app.get('/print-centre')
+def print_centre(req:Request):
+    a=session(req)
+    if a['department'] not in {'Finance','Exam Analytics','Administration'}:raise HTTPException(403,'Print access required')
+    return FileResponse(Path(__file__).with_name('printing.html'),headers={'Cache-Control':'no-store'})
