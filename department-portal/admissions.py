@@ -41,6 +41,9 @@ def install(app,db,session):
     def exit_learner(admission:str,b:Exit,req:Request):
         a=admin(req,True);i=a['institution']
         with db() as c:
+            c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",(i+':learner:'+admission,))
+            if c.execute("SELECT 1 FROM department_portal.library_loans WHERE institution=%s AND admission=%s AND returned_at IS NULL",(i,admission)).fetchone():raise HTTPException(409,'Library clearance required: outstanding books')
+            if c.execute("SELECT 1 FROM department_portal.library_charges WHERE institution=%s AND admission=%s AND settled_at IS NULL",(i,admission)).fetchone():raise HTTPException(409,'Accounts clearance required: outstanding library charges')
             r=c.execute("UPDATE department_portal.learner_profiles SET status=%s,exit_date=%s WHERE institution=%s AND admission=%s AND status='active' AND admitted_on<=%s AND %s<=CURRENT_DATE RETURNING admission",(b.status,b.exit_date,i,admission,b.exit_date,b.exit_date)).fetchone()
             if not r:raise HTTPException(409,'Active learner and valid exit date required')
             c.execute("UPDATE department_portal.meal_learners SET active=false WHERE institution=%s AND admission=%s",(i,admission))
