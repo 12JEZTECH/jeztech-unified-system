@@ -2,6 +2,7 @@ import os, secrets, hashlib
 import finance
 import kitchen
 import tenants
+import library
 from pathlib import Path
 from contextlib import asynccontextmanager
 import psycopg
@@ -26,6 +27,7 @@ async def lifespan(app):
         c.execute(finance.DDL)
         c.execute(kitchen.DDL)
         c.execute(tenants.DDL)
+        c.execute(library.DDL)
         bootstrap=os.environ.get('PORTAL_BOOTSTRAP_PASSWORD')
         if bootstrap:
             c.execute("SELECT pg_advisory_xact_lock(hashtext('portal-superadmin-bootstrap'))")
@@ -95,7 +97,8 @@ def records(req:Request):
 
 @app.get("/workspace")
 def workspace(req:Request):
-    session(req)
+    a=session(req)
+    if a["department"]=="Library": return FileResponse(Path(__file__).with_name("library.html"))
     return FileResponse(Path(__file__).with_name("workspace.html"))
 from decimal import Decimal
 class Record(BaseModel):
@@ -134,3 +137,5 @@ def institution_page(req:Request):
     a=session(req)
     if a['department']!='Administration' or a['role'] not in {'School Administrator','Super Administrator'}:raise HTTPException(403,'Administrator required')
     return FileResponse(Path(__file__).with_name('institution-management.html'))
+
+library.install(app,db,session)
