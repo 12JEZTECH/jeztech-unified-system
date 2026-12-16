@@ -102,6 +102,7 @@ def records(req:Request):
 @app.get("/workspace")
 def workspace(req:Request):
     a=session(req)
+    if a["department"]=="Learning": return FileResponse(Path(__file__).with_name("learning-portal.html"),headers={"Cache-Control":"no-store"})
     if a["department"]=="Library": return FileResponse(Path(__file__).with_name("library.html"))
     return FileResponse(Path(__file__).with_name("workspace.html"))
 from decimal import Decimal
