@@ -171,3 +171,5 @@ def learning_page(req:Request):
     a=session(req)
     if a['department'] not in {'Learning','Administration','Exam Analytics','Library'}:raise HTTPException(403,'Permission required')
     return FileResponse(Path(__file__).with_name('learning-portal.html'),headers={'Cache-Control':'no-store'})
+
+learning_portal.install_more(app,db,session)
