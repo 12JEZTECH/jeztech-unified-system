@@ -63,3 +63,30 @@ def install(app,db,session):
                 result['books']=c.execute("SELECT accession,title,author FROM department_portal.library_books WHERE institution=%s AND (title||' '||author||' '||accession) ILIKE %s LIMIT 30",(i,pattern)).fetchall()
             result['department_records']=c.execute("SELECT id,title FROM department_portal.records WHERE institution=%s AND department=%s AND title ILIKE %s LIMIT 30",(i,a['department'],pattern)).fetchall()
         return result
+
+    @app.post('/api/admissions/excel')
+    def excel(b:ExcelUpload,req:Request):
+        admin(req)
+        import base64,io,zipfile
+        from openpyxl import load_workbook
+        try:
+            raw=base64.b64decode(b.data,validate=True)
+            if len(raw)>2000000:raise ValueError()
+            with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                if sum(x.file_size for x in z.infolist())>20000000:raise ValueError()
+            w=load_workbook(io.BytesIO(raw),read_only=True,data_only=True)
+            rows=w.active.iter_rows(values_only=True)
+            if tuple(next(rows))!=('admission','full_name','class_name','admitted_on'):raise ValueError()
+            items=[]
+            for r in rows:
+                if not any(v is not None for v in r):continue
+                if len(items)>=1000:raise ValueError()
+                d=r[3]
+                if hasattr(d,'date'):d=d.date()
+                items.append(Learner(admission=str(r[0] or ''),full_name=str(r[1] or ''),class_name=str(r[2] or ''),admitted_on=d))
+            w.close()
+            payload=Batch(learners=items)
+        except Exception:raise HTTPException(422,'Invalid Excel file; use the admission template, maximum 1000 rows')
+        return batch(payload,req)
+class ExcelUpload(BaseModel):
+    data:str=Field(max_length=2700000)
