@@ -155,3 +155,10 @@ admissions.install(app,db,session)
 def learner_centre(req:Request):
     session(req)
     return FileResponse(Path(__file__).with_name('admissions.html'),headers={'Cache-Control':'no-store'})
+
+admissions.install_clearance(app,db,session)
+@app.get('/clearance')
+def clearance_page(req:Request):
+    a=session(req)
+    if a['department'] not in {'Finance','Exam Analytics','Stores','Kitchen','Administration','Library'}:raise HTTPException(403,'Clearance access required')
+    return FileResponse(Path(__file__).with_name('clearance.html'),headers={'Cache-Control':'no-store'})
