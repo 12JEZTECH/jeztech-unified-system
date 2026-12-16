@@ -39,8 +39,12 @@ def install(app,db,session):
             if not c.execute("SELECT 1 FROM department_portal.meal_learners WHERE institution=%s AND admission=%s AND active",(i,b.admission)).fetchone():raise HTTPException(404,'Active learner required')
             if not c.execute("SELECT 1 FROM department_portal.library_books WHERE institution=%s AND accession=%s",(i,b.accession)).fetchone():raise HTTPException(404,'Book not found')
             if not c.execute("SELECT %s>=CURRENT_DATE AS valid",(b.due_date,)).fetchone()['valid']:raise HTTPException(422,'Invalid due date')
+            c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",(i+':library:'+b.accession,))
+            reserved=c.execute("SELECT admission FROM department_portal.library_reservations WHERE institution=%s AND accession=%s AND closed_at IS NULL ORDER BY id LIMIT 1",(i,b.accession)).fetchone()
+            if reserved and reserved['admission']!=b.admission:raise HTTPException(409,'Reserved for another learner')
             r=c.execute("INSERT INTO department_portal.library_loans(institution,accession,admission,due_date,issued_by) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(institution,accession) WHERE returned_at IS NULL DO NOTHING RETURNING id",(i,b.accession,b.admission,b.due_date,a['id'])).fetchone()
             if not r:raise HTTPException(409,'Book already issued')
+            c.execute("UPDATE department_portal.library_reservations SET closed_at=now() WHERE institution=%s AND accession=%s AND admission=%s AND closed_at IS NULL",(i,b.accession,b.admission))
             audit(c,a,'library_book_issued')
         return r
     @app.get('/api/library/loans')
@@ -150,6 +154,7 @@ def install_extended(app,db,session):
     def reserve(b:Reservation,req:Request):
         a=access(req)
         with db() as c:
+            c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",(a['institution']+':library:'+b.accession,))
             r=c.execute("INSERT INTO department_portal.library_reservations(institution,accession,admission) SELECT %s,%s,%s WHERE EXISTS(SELECT 1 FROM department_portal.library_books WHERE institution=%s AND accession=%s) AND EXISTS(SELECT 1 FROM department_portal.meal_learners WHERE institution=%s AND admission=%s AND active) ON CONFLICT DO NOTHING RETURNING id",(a['institution'],b.accession,b.admission,a['institution'],b.accession,a['institution'],b.admission)).fetchone()
             if not r:raise HTTPException(409,'Invalid or duplicate reservation')
             write(c,a,'library_reserved')
