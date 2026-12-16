@@ -73,6 +73,7 @@ def login(body:Login,response:Response):
             raise HTTPException(401,"Invalid credentials or assigned role")
         t=c.execute("SELECT status,expires_at>now() AS current FROM department_portal.institutions WHERE code=%s",(inst,)).fetchone()
         if t and (t['status']!='active' or not t['current']): raise HTTPException(403,'Institution approval or subscription required')
+        c.execute("DELETE FROM department_portal.attempts WHERE institution=%s AND identity=%s",(inst,ident))
         token=secrets.token_urlsafe(32)
         c.execute("INSERT INTO department_portal.sessions VALUES(%s,%s,%s,%s,now()+interval '8 hours')",(hashlib.sha256(token.encode()).hexdigest(),a["id"],body.department,body.role))
         c.execute("INSERT INTO department_portal.audit(account_id,action,department) VALUES(%s,'login',%s)",(a["id"],body.department))
@@ -102,6 +103,7 @@ def records(req:Request):
 @app.get("/workspace")
 def workspace(req:Request):
     a=session(req)
+    if a["department"]=="Administration" and a["role"] in {"Super Administrator","School Administrator"}: return FileResponse(Path(__file__).with_name("institution-management.html"),headers={"Cache-Control":"no-store"})
     if a["department"]=="Learning": return FileResponse(Path(__file__).with_name("learning-portal.html"),headers={"Cache-Control":"no-store"})
     if a["department"]=="Library": return FileResponse(Path(__file__).with_name("library.html"))
     return FileResponse(Path(__file__).with_name("workspace.html"))
