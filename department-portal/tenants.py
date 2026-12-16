@@ -20,7 +20,7 @@ class Staff(BaseModel):
     password:str=Field(min_length=12,max_length=128)
     department:str
     role:str
-ROLES={'Finance':{'Finance Officer','Bursar','Accountant','Cashier','Auditor'},'Exam Analytics':{'Director of Studies','Examination Officer','Head of Department','Teacher','Class Teacher'},'Procurement':{'Procurement Officer','Tender Committee','Approving Officer'},'Stores':{'Storekeeper','Inventory Officer','Stores Manager'},'Kitchen':{'Catering Manager','Head Cook','Kitchen Staff','Food Consumption Officer'},'Administration':{'School Administrator','Principal','Deputy Principal','Secretary'}}
+ROLES={'Library':{'Librarian','Library Assistant','Library Manager'},'Finance':{'Finance Officer','Bursar','Accountant','Cashier','Auditor'},'Exam Analytics':{'Director of Studies','Examination Officer','Head of Department','Teacher','Class Teacher'},'Procurement':{'Procurement Officer','Tender Committee','Approving Officer'},'Stores':{'Storekeeper','Inventory Officer','Stores Manager'},'Kitchen':{'Catering Manager','Head Cook','Kitchen Staff','Food Consumption Officer'},'Administration':{'School Administrator','Principal','Deputy Principal','Secretary'}}
 def install(app,db,session,ph):
     def superadmin(req):
         a=session(req)
