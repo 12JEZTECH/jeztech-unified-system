@@ -2,7 +2,8 @@ from datetime import date
 from typing import Literal
 from fastapi import Request,HTTPException
 from pydantic import BaseModel,Field
-DDL="""CREATE TABLE IF NOT EXISTS department_portal.learner_profiles(institution text,admission text,full_name text NOT NULL,class_name text NOT NULL,admitted_on date NOT NULL,status text NOT NULL DEFAULT 'active',exit_date date,PRIMARY KEY(institution,admission),FOREIGN KEY(institution,admission) REFERENCES department_portal.meal_learners(institution,admission));"""
+DDL="""CREATE TABLE IF NOT EXISTS department_portal.learner_clearance(institution text,admission text,department text,approved_by bigint NOT NULL,approved_at timestamptz DEFAULT now(),PRIMARY KEY(institution,admission,department));
+CREATE TABLE IF NOT EXISTS department_portal.learner_profiles(institution text,admission text,full_name text NOT NULL,class_name text NOT NULL,admitted_on date NOT NULL,status text NOT NULL DEFAULT 'active',exit_date date,PRIMARY KEY(institution,admission),FOREIGN KEY(institution,admission) REFERENCES department_portal.meal_learners(institution,admission));"""
 class Learner(BaseModel):
     admission:str=Field(min_length=1,max_length=80)
     full_name:str=Field(min_length=1,max_length=200)
@@ -44,6 +45,8 @@ def install(app,db,session):
             c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",(i+':learner:'+admission,))
             if c.execute("SELECT 1 FROM department_portal.library_loans WHERE institution=%s AND admission=%s AND returned_at IS NULL",(i,admission)).fetchone():raise HTTPException(409,'Library clearance required: outstanding books')
             if c.execute("SELECT 1 FROM department_portal.library_charges WHERE institution=%s AND admission=%s AND settled_at IS NULL",(i,admission)).fetchone():raise HTTPException(409,'Accounts clearance required: outstanding library charges')
+            approved={r['department'] for r in c.execute("SELECT department FROM department_portal.learner_clearance WHERE institution=%s AND admission=%s",(i,admission)).fetchall()}
+            if not {'Finance','Exam Analytics','Stores','Kitchen','Administration'}.issubset(approved):raise HTTPException(409,'Departmental clearance incomplete')
             r=c.execute("UPDATE department_portal.learner_profiles SET status=%s,exit_date=%s WHERE institution=%s AND admission=%s AND status='active' AND admitted_on<=%s AND %s<=CURRENT_DATE RETURNING admission",(b.status,b.exit_date,i,admission,b.exit_date,b.exit_date)).fetchone()
             if not r:raise HTTPException(409,'Active learner and valid exit date required')
             c.execute("UPDATE department_portal.meal_learners SET active=false WHERE institution=%s AND admission=%s",(i,admission))
@@ -90,3 +93,34 @@ def install(app,db,session):
         return batch(payload,req)
 class ExcelUpload(BaseModel):
     data:str=Field(max_length=2700000)
+
+def install_clearance(app,db,session):
+    required={'Finance','Exam Analytics','Stores','Kitchen','Administration'}
+    roles={'Finance':{'Bursar','Accountant','Finance Officer'},'Exam Analytics':{'Director of Studies','Examination Officer'},'Stores':{'Stores Manager','Storekeeper'},'Kitchen':{'Catering Manager','Head Cook'},'Administration':{'Principal','Deputy Principal','School Administrator'}}
+    @app.get('/api/clearance/{admission}')
+    def status(admission:str,req:Request):
+        a=session(req);i=a['institution']
+        if a['department'] not in required|{'Library'}:raise HTTPException(403,'Clearance access required')
+        with db() as c:
+            learner=c.execute("SELECT admission,full_name,class_name,status FROM department_portal.learner_profiles WHERE institution=%s AND admission=%s",(i,admission)).fetchone()
+            if not learner:raise HTTPException(404,'Learner not found')
+            approvals=c.execute("SELECT department,approved_at FROM department_portal.learner_clearance WHERE institution=%s AND admission=%s",(i,admission)).fetchall()
+            library=not c.execute("SELECT 1 FROM department_portal.library_loans WHERE institution=%s AND admission=%s AND returned_at IS NULL UNION ALL SELECT 1 FROM department_portal.library_charges WHERE institution=%s AND admission=%s AND settled_at IS NULL",(i,admission,i,admission)).fetchone()
+            school=c.execute("SELECT name FROM department_portal.institutions WHERE code=%s",(i,)).fetchone()
+        checks={d:any(r['department']==d for r in approvals) for d in sorted(required)}
+        checks['Library']=library
+        return {'institution':school['name'] if school else i,'learner':learner,'checks':checks,'cleared':all(checks.values()),'approvals':approvals}
+    @app.post('/api/clearance/{admission}/decision')
+    def decision(admission:str,b:ClearanceDecision,req:Request):
+        a=session(req);i=a['institution'];d=a['department']
+        if a['role'] not in roles.get(d,set()):raise HTTPException(403,'Department approval permission required')
+        with db() as c:
+            c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",(i+':learner:'+admission,))
+            if not c.execute("SELECT 1 FROM department_portal.learner_profiles WHERE institution=%s AND admission=%s AND status='active'",(i,admission)).fetchone():raise HTTPException(409,'Active learner required')
+            if b.approve:
+                c.execute("INSERT INTO department_portal.learner_clearance(institution,admission,department,approved_by) VALUES(%s,%s,%s,%s) ON CONFLICT(institution,admission,department) DO UPDATE SET approved_by=excluded.approved_by,approved_at=now()",(i,admission,d,a['id']))
+            else:c.execute("DELETE FROM department_portal.learner_clearance WHERE institution=%s AND admission=%s AND department=%s",(i,admission,d))
+            c.execute("INSERT INTO department_portal.audit(account_id,action,department) VALUES(%s,%s,%s)",(a['id'],'clearance_approved' if b.approve else 'clearance_revoked',d))
+        return {'ok':True}
+class ClearanceDecision(BaseModel):
+    approve:bool
