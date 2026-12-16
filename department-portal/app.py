@@ -3,6 +3,7 @@ import finance
 import kitchen
 import tenants
 import library
+import admissions
 from pathlib import Path
 from contextlib import asynccontextmanager
 import psycopg
@@ -28,6 +29,7 @@ async def lifespan(app):
         c.execute(kitchen.DDL)
         c.execute(tenants.DDL)
         c.execute(library.DDL)
+        c.execute(admissions.DDL)
         bootstrap=os.environ.get('PORTAL_BOOTSTRAP_PASSWORD')
         if bootstrap:
             c.execute("SELECT pg_advisory_xact_lock(hashtext('portal-superadmin-bootstrap'))")
@@ -147,3 +149,9 @@ def print_centre(req:Request):
     a=session(req)
     if a['department'] not in {'Finance','Exam Analytics','Administration'}:raise HTTPException(403,'Print access required')
     return FileResponse(Path(__file__).with_name('printing.html'),headers={'Cache-Control':'no-store'})
+
+admissions.install(app,db,session)
+@app.get('/learner-centre')
+def learner_centre(req:Request):
+    session(req)
+    return FileResponse(Path(__file__).with_name('admissions.html'),headers={'Cache-Control':'no-store'})
