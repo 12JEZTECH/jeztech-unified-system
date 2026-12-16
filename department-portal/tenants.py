@@ -73,3 +73,31 @@ def install(app,db,session,ph):
             c.execute("INSERT INTO department_portal.roles VALUES(%s,%s,%s)",(r['id'],b.department,b.role))
             c.execute("INSERT INTO department_portal.audit(account_id,action,department) VALUES(%s,'staff_created','Administration')",(a['id'],))
         return r
+
+    @app.get('/api/superadmin/accounts')
+    def accounts(req:Request,q:str='',offset:int=0):
+        a=superadmin(req)
+        if a['institution']!='jeztech':raise HTTPException(403,'Platform administrator required')
+        with db() as c:return c.execute("SELECT id,institution,identity,active FROM department_portal.accounts WHERE (identity ILIKE %s OR institution ILIKE %s) ORDER BY institution,identity LIMIT 100 OFFSET %s",('%'+q[:100]+'%','%'+q[:100]+'%',max(0,offset))).fetchall()
+    @app.post('/api/superadmin/accounts/{account_id}/manage')
+    def manage(account_id:int,b:AccountChange,req:Request):
+        a=superadmin(req)
+        if a['institution']!='jeztech':raise HTTPException(403,'Platform administrator required')
+        with db() as c:
+            target=c.execute("SELECT id,institution,identity FROM department_portal.accounts WHERE id=%s FOR UPDATE",(account_id,)).fetchone()
+            if not target:raise HTTPException(404,'Account not found')
+            if c.execute("SELECT 1 FROM department_portal.roles WHERE account_id=%s AND role='Super Administrator'",(account_id,)).fetchone():raise HTTPException(403,'Platform administrator changes require separate secure recovery')
+            if b.identity is not None:
+                identity=b.identity.strip().lower()
+                if len(identity)<3:raise HTTPException(422,'Invalid username')
+                if c.execute("SELECT 1 FROM department_portal.accounts WHERE institution=%s AND identity=%s AND id<>%s",(target['institution'],identity,account_id)).fetchone():raise HTTPException(409,'Username already exists')
+                c.execute("UPDATE department_portal.accounts SET identity=%s WHERE id=%s",(identity,account_id))
+            if b.password is not None:c.execute("UPDATE department_portal.accounts SET password_hash=%s WHERE id=%s",(ph.hash(b.password),account_id))
+            if b.active is not None:c.execute("UPDATE department_portal.accounts SET active=%s WHERE id=%s",(b.active,account_id))
+            c.execute("DELETE FROM department_portal.sessions WHERE account_id=%s",(account_id,))
+            c.execute("INSERT INTO department_portal.audit(account_id,action,department) VALUES(%s,%s,'Administration')",(a['id'],'account_managed:'+str(account_id)))
+        return {'ok':True}
+class AccountChange(BaseModel):
+    identity:str|None=Field(default=None,min_length=3,max_length=254)
+    password:str|None=Field(default=None,min_length=12,max_length=128)
+    active:bool|None=None
