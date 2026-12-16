@@ -4,6 +4,7 @@ import kitchen
 import tenants
 import library
 import admissions
+import learning_portal
 from pathlib import Path
 from contextlib import asynccontextmanager
 import psycopg
@@ -30,6 +31,7 @@ async def lifespan(app):
         c.execute(tenants.DDL)
         c.execute(library.DDL)
         c.execute(admissions.DDL)
+        c.execute(learning_portal.DDL)
         bootstrap=os.environ.get('PORTAL_BOOTSTRAP_PASSWORD')
         if bootstrap:
             c.execute("SELECT pg_advisory_xact_lock(hashtext('portal-superadmin-bootstrap'))")
@@ -162,3 +164,10 @@ def clearance_page(req:Request):
     a=session(req)
     if a['department'] not in {'Finance','Exam Analytics','Stores','Kitchen','Administration','Library'}:raise HTTPException(403,'Clearance access required')
     return FileResponse(Path(__file__).with_name('clearance.html'),headers={'Cache-Control':'no-store'})
+
+learning_portal.install(app,db,session,ph)
+@app.get('/learning-portal')
+def learning_page(req:Request):
+    a=session(req)
+    if a['department'] not in {'Learning','Administration','Exam Analytics','Library'}:raise HTTPException(403,'Permission required')
+    return FileResponse(Path(__file__).with_name('learning-portal.html'),headers={'Cache-Control':'no-store'})
