@@ -139,3 +139,5 @@ def institution_page(req:Request):
     return FileResponse(Path(__file__).with_name('institution-management.html'))
 
 library.install(app,db,session)
+
+library.install_extended(app,db,session)
